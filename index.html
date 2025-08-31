@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Test d'Empathie – Passation unique</title>
+
+  <!-- Tailwind for styling -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- jsPDF for PDF export -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <!-- Firebase (modular) and app logic -->
+  <script type="module">
+    // ====== REMPLACEZ PAR VOTRE CONFIG FIREBASE ======
+    const firebaseConfig = {
+  apiKey: "AIzaSyBfpD2TEwu67bvNuYG5byfFPzLW9ckdTpM",
+  authDomain: "evaluation-empathie-ljp-2025.firebaseapp.com",
+  projectId: "evaluation-empathie-ljp-2025",
+  storageBucket: "evaluation-empathie-ljp-2025.firebasestorage.app",
+  messagingSenderId: "787054597385",
+  appId: "1:787054597385:web:65c2bba737f245aa8e6fd8",
+  measurementId: "G-Z78KHEPR1P"
+};
+
+    // Adresse e-mail du compte enseignant (superviseur) — à adapter
+    const TEACHER_EMAIL = "pedago.bouhafs@gmail.com";
+
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.4/firebase-app.js";
+    import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut } from "https://www.gstatic.com/firebasejs/10.12.4/firebase-auth.js";
+    import { getFirestore, doc, getDoc, setDoc, serverTimestamp, collection, getDocs } from "https://www.gstatic.com/firebasejs/10.12.4/firebase-firestore.js";
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    const $ = sel => document.querySelector(sel);
+    const show = sel => $(sel).classList.remove('hidden');
+    const hide = sel => $(sel).classList.add('hidden');
+
+    // Questions — tirées du document fourni
+    const QUESTIONS = [
+      { id: 'q1', t: "Votre camarade arrive en retard et semble essoufflé. Son visage est rouge et il évite le regard des autres. Que ressent-il probablement ?", o: ['Joie','Colère','Honte','Détente'], good: 'C' },
+      { id: 'q2', t: "Une collègue de stage a le regard fixe, elle ne parle plus beaucoup alors qu’elle était très bavarde. Elle pourrait ressentir :", o: ['Enthousiasme','Tristesse','Colère','Fierté'], good: 'B' },
+      { id: 'q3', t: "Quelqu’un éclate de rire après votre intervention orale, sans raison apparente. Que peut-il être utile de faire ?", o: ['Rire avec lui','L\\'ignorer','Lui demander calmement pourquoi','Le critiquer devant les autres'], good: 'C' },
+      { id: 'q4', t: "En atelier, un camarade a raté sa démonstration et se fait corriger devant toute la classe. Quelle est la réaction la plus empathique ?", o: ['Se moquer doucement avec les autres','Ne rien dire','Lui proposer de retravailler ensemble après le cours','Dire que ça arrive à tout le monde devant la classe'], good: 'C' },
+      { id: 'q5', t: "Un client au téléphone semble nerveux et pressé. Vous devez lui demander des infos qu’il n’a pas encore données. Que faites-vous ?", o: ['Vous l\\'interrompez poliment pour poser vos questions','Vous attendez qu\\'il finisse puis posez vos questions calmement','Vous lui dites de se calmer','Vous lui dites que vous êtes aussi pressé'], good: 'B' },
+      { id: 'q6', t: "Quand un ami me parle d’un problème, je me sens :", o: ['Concerné et à l\\'écoute','Peu intéressé','Stressé car je ne sais quoi dire','Ennuyé'], good: 'A' },
+      { id: 'q7', t: "Lorsque je vois quelqu’un pleurer :", o: ['Je cherche à comprendre ce qui ne va pas','Je préfère m\\'éloigner','Je plaisante pour détendre l\\'atmosphère','Je ne sais pas comment réagir'], good: 'A' }
+    ];
+
+    // render questions into DOM
+    function renderQuestions() {
+      const wrap = $('#questions');
+      wrap.innerHTML = '';
+      QUESTIONS.forEach((q,i) => {
+        const letters = ['A','B','C','D'];
+        const block = document.createElement('div');
+        block.className = 'mb-6';
+        block.innerHTML = `
+          <p class="font-semibold mb-2">${i+1}. ${q.t}</p>
+          ${q.o.map((opt,idx)=>`
+            <label class="block cursor-pointer">
+              <input type="radio" name="${q.id}" value="${letters[idx]}" class="mr-2" /> ${opt}
+            </label>
+          `).join('')}
+        `;
+        wrap.appendChild(block);
+      });
+    }
+
+    // Auth state
+    onAuthStateChanged(auth, async (user) => {
+      if (user) {
+        hide('#authCard'); show('#appCard');
+        $('#userEmail').textContent = user.email;
+        if (user.email === TEACHER_EMAIL) {
+          show('#teacherPanel'); await loadAllResults(); return;
+        }
+        // candidate: check if attempt exists
+        const attemptRef = doc(db,'attempts', user.uid);
+        const snap = await getDoc(attemptRef);
+        if (snap.exists()) {
+          displayCompleted(snap.data());
+        } else {
+          renderQuestions(); show('#testForm');
+        }
+      } else {
+        show('#authCard'); hide('#appCard');
+      }
+    });
+
+    // Sign in / sign up handlers
+    $('#signInForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      try { await signInWithEmailAndPassword(auth, $('#email').value.trim(), $('#password').value); }
+      catch (err) { $('#authMsg').textContent = err.message; }
+    });
+
+    $('#signUpForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      try {
+        const newEmail = $('#newEmail').value.trim();
+        const newPassword = $('#newPassword').value;
+        const formation = $('#formation').value.trim();
+        // Create account for candidate (teacher may create externally if desired)
+        const userCred = await createUserWithEmailAndPassword(auth, newEmail, newPassword);
+        // save formation in users collection
+        await setDoc(doc(db,'users', userCred.user.uid), { email: newEmail, formation });
+        alert('Compte créé. Déconnectez-vous pour laisser le candidat se connecter avec ces identifiants.');
+      } catch (err) { $('#authMsg').textContent = err.message; }
+    });
+
+    $('#logoutBtn').addEventListener('click', async () => await signOut(auth));
+
+    // Test submission (candidate)
+    $('#testForm').addEventListener('submit', async e => {
+      e.preventDefault();
+      const user = auth.currentUser; if (!user) return;
+      const answers = {}; let score = 0;
+      QUESTIONS.forEach(q => {
+        const sel = document.querySelector(`input[name="${q.id}"]:checked`);
+        const val = sel ? sel.value : '';
+        answers[q.id] = val;
+        if (val && val === q.good) score++;
+      });
+      // prevent resubmission client-side
+      hide('#testForm');
+      const userDoc = await getDoc(doc(db,'users', user.uid));
+      const formation = userDoc.exists() ? userDoc.data().formation : '';
+      const payload = { email: user.email, formation, score, total: QUESTIONS.length, answers, completed: true, completedAt: serverTimestamp() };
+      const attemptRef = doc(db,'attempts', user.uid);
+      const existing = await getDoc(attemptRef);
+      if (existing.exists()) {
+        displayCompleted(existing.data()); return;
+      }
+      await setDoc(attemptRef, payload);
+      displayCompleted(payload);
+    });
+
+    // display candidate's result
+    function displayCompleted(data) {
+      $('#scoreLine').textContent = `Score : ${data.score} / ${data.total}`;
+      const wrap = $('#answersList'); wrap.innerHTML = '';
+      QUESTIONS.forEach((q,i) => {
+        const got = data.answers?.[q.id] || '';
+        const isRight = got === q.good;
+        const li = document.createElement('li');
+        li.className = 'mb-2';
+        li.innerHTML = `<div class="p-3 rounded-lg border ${isRight ? 'bg-green-50 border-green-300' : 'bg-red-50 border-red-300'}">
+          <p class="font-medium">${i+1}. ${q.t}</p>
+          <p class="text-sm mt-1">Votre réponse : <strong>${got || '—'}</strong> ${got ? '— ' + q.o[['A','B','C','D'].indexOf(got)] : ''}</p>
+          <p class="text-sm">Bonne réponse : <strong>${q.good}</strong> — ${q.o[['A','B','C','D'].indexOf(q.good)]}</p>
+        </div>`;
+        wrap.appendChild(li);
+      });
+      show('#resultCard');
+    }
+
+    // ===== Teacher panel logic =====
+    let allAttempts = [];
+
+    async function loadAllResults() {
+      const snaps = await getDocs(collection(db,'attempts'));
+      allAttempts = []; snaps.forEach(s=> allAttempts.push({ id: s.id, ...s.data() }));
+      populateFormationFilter();
+      renderTeacherTable();
+      renderCharts();
+    }
+
+    function populateFormationFilter() {
+      const setF = new Set(allAttempts.map(a => a.formation || '').filter(x => x !== ''));
+      const sel = $('#formationFilter'); sel.innerHTML = '<option value="">Toutes</option>';
+      setF.forEach(f => sel.innerHTML += `<option value="${f}">${f}</option>`);
+      sel.onchange = () => { renderTeacherTable(); renderCharts(); };
+    }
+
+    function renderTeacherTable() {
+      const formation = $('#formationFilter').value;
+      const tbody = $('#teacherTableBody'); tbody.innerHTML = '';
+      allAttempts.forEach(d => {
+        if (formation && d.formation !== formation) return;
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td class="border px-2 py-1">${d.email}</td>
+                        <td class="border px-2 py-1">${d.formation || ''}</td>
+                        <td class="border px-2 py-1">${d.score}/${d.total}</td>
+                        <td class="border px-2 py-1"><button class="text-blue-600 underline btn-detail" data-id="${d.id}">Voir réponses</button></td>`;
+        tbody.appendChild(tr);
+      });
+      tbody.querySelectorAll('.btn-detail').forEach(b => {
+        b.onclick = async () => {
+          const docSnap = await getDoc(doc(db,'attempts', b.dataset.id));
+          if (docSnap.exists()) showDetail(docSnap.data());
+        };
+      });
+    }
+
+    function showDetail(data) {
+      const modal = $('#detailModal'), content = $('#detailContent');
+      content.innerHTML = `<h3 class="font-bold mb-2">${data.email} ${data.formation ? '('+data.formation+')' : ''}</h3><p class="mb-2">Score: ${data.score}/${data.total}</p>`;
+      QUESTIONS.forEach((q,i)=>{
+        const got = data.answers?.[q.id] || '';
+        content.innerHTML += `<div class="p-2 border-b"><p class="font-medium">${i+1}. ${q.t}</p><p class="text-sm">Réponse: ${got || '—'} | Bonne: ${q.good}</p></div>`;
+      });
+      show('#detailModal');
+    }
+    document.addEventListener("DOMContentLoaded", ()=>{
+      const closeBtn = document.getElementById('closeDetail');
+      if (closeBtn) closeBtn.addEventListener('click', ()=> hide('#detailModal'));
+    });
+
+    // Exports (respect filter)
+    document.addEventListener("DOMContentLoaded", ()=>{
+      const exportCSVBtn = document.getElementById('exportCSV');
+      if (exportCSVBtn) exportCSVBtn.addEventListener('click', ()=> {
+        const formation = $('#formationFilter').value;
+        let csv = "Email,Formation,Score,Total\n";
+        allAttempts.forEach(d => {
+          if (formation && d.formation !== formation) return;
+          csv += `${d.email},${(d.formation||'')},${d.score},${d.total}\n`;
+        });
+        const blob = new Blob([csv], { type: 'text/csv' });
+        const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'resultats.csv'; a.click();
+      });
+
+      const exportPDFBtn = document.getElementById('exportPDF');
+      if (exportPDFBtn) exportPDFBtn.addEventListener('click', ()=> {
+        const formation = $('#formationFilter').value;
+        const { jsPDF } = window.jspdf;
+        const docPDF = new jsPDF();
+        docPDF.setFontSize(16); docPDF.text("Résultats du Test d'Empathie", 20, 20);
+        let y = 40; let i = 0;
+        allAttempts.forEach(d => {
+          if (formation && d.formation !== formation) return;
+          i++; docPDF.setFontSize(11); docPDF.text(`${i}. ${d.email} (${d.formation||''}) - Score: ${d.score}/${d.total}`, 20, y); y += 8;
+          if (y > 270) { docPDF.addPage(); y = 20; }
+        });
+        docPDF.save('resultats.pdf');
+      });
+    });
+
+    // Charts: count per formation and average score per formation
+    function renderCharts() {
+      const formation = $('#formationFilter').value;
+      const counts = {};
+      allAttempts.forEach(a => { if (formation && a.formation !== formation) return; const f = a.formation || 'Non défini'; counts[f] = (counts[f]||0) + 1; });
+      const labels = Object.keys(counts); const dataCounts = Object.values(counts);
+      const ctx = $('#formationChart').getContext('2d'); if (window.formChart) window.formChart.destroy();
+      window.formChart = new Chart(ctx, { type: 'bar', data: { labels, datasets: [{ label: 'Nombre de candidats', data: dataCounts }] } });
+
+      const sums = {}, nums = {};
+      allAttempts.forEach(a => { if (formation && a.formation !== formation) return; const f = a.formation || 'Non défini'; sums[f] = (sums[f]||0) + (a.score||0); nums[f] = (nums[f]||0) + 1; });
+      const scoreLabels = Object.keys(sums); const avg = scoreLabels.map(f => Math.round((sums[f]/nums[f]) * 100)/100 || 0);
+      const ctx2 = $('#scoreChart').getContext('2d'); if (window.scoreChart) window.scoreChart.destroy();
+      window.scoreChart = new Chart(ctx2, { type: 'bar', data: { labels: scoreLabels, datasets: [{ label: 'Score moyen', data: avg }] }, options: { scales: { y: { beginAtZero: true, max: QUESTIONS.length } } } });
+    }
+  </script>
+
+  <style> canvas{max-height:360px} </style>
+</head>
+<body class="bg-gray-100 min-h-screen p-6">
+  <div class="max-w-6xl mx-auto">
+    <div class="bg-white rounded-2xl shadow p-8">
+      <h1 class="text-2xl font-bold text-center">Test d'Empathie – Passation unique</h1>
+      <p class="text-center text-sm text-gray-600">Comptes sécurisés | Une seule passation par candidat | Sauvegarde des réponses et score</p>
+
+      <!-- Auth -->
+      <div id="authCard" class="mt-8">
+        <div class="grid md:grid-cols-2 gap-6">
+          <form id="signInForm" class="border rounded-lg p-4">
+            <h2 class="font-semibold mb-2">Connexion</h2>
+            <input id="email" type="email" placeholder="Email" class="w-full border px-3 py-2 mb-2" />
+            <input id="password" type="password" placeholder="Mot de passe" class="w-full border px-3 py-2 mb-2" />
+            <button class="w-full bg-blue-600 text-white py-2 rounded">Se connecter</button>
+          </form>
+
+          <form id="signUpForm" class="border rounded-lg p-4">
+            <h2 class="font-semibold mb-2">Créer un compte candidat</h2>
+            <input id="newEmail" type="email" placeholder="Email (du candidat)" class="w-full border px-3 py-2 mb-2" />
+            <input id="newPassword" type="password" placeholder="Mot de passe (6+)" class="w-full border px-3 py-2 mb-2" />
+            <input id="formation" type="text" placeholder="Formation (ex : Bac Pro Vente)" class="w-full border px-3 py-2 mb-3" />
+            <button class="w-full bg-emerald-600 text-white py-2 rounded">Créer le compte</button>
+            <p class="text-xs text-gray-500 mt-2">Astuce : l'enseignant peut précréer les comptes et communiquer identifiants aux candidats.</p>
+          </form>
+        </div>
+        <p id="authMsg" class="text-red-600 mt-3 text-center"></p>
+      </div>
+
+      <!-- App -->
+      <div id="appCard" class="mt-8 hidden">
+        <div class="flex items-center justify-between mb-4">
+          <div>Connecté : <span id="userEmail" class="font-medium"></span></div>
+          <button id="logoutBtn" class="bg-gray-200 px-3 py-1 rounded">Déconnexion</button>
+        </div>
+
+        <!-- Candidate test -->
+        <form id="testForm" class="hidden">
+          <div id="questions"></div>
+          <button class="w-full mt-3 bg-indigo-600 text-white py-2 rounded">Valider et Enregistrer</button>
+        </form>
+
+        <!-- Candidate result -->
+        <div id="resultCard" class="hidden">
+          <p id="scoreLine" class="font-bold mb-3"></p>
+          <ul id="answersList" class="space-y-2"></ul>
+        </div>
+
+        <!-- Teacher panel -->
+        <div id="teacherPanel" class="hidden mt-10">
+          <h2 class="text-lg font-bold">Panneau enseignant</h2>
+          <label class="block mb-2">Filtrer par formation :
+            <select id="formationFilter" class="border rounded px-2 py-1 ml-2"></select>
+          </label>
+
+          <div class="grid md:grid-cols-2 gap-6 mb-6">
+            <canvas id="formationChart" class="bg-white p-3 rounded border"></canvas>
+            <canvas id="scoreChart" class="bg-white p-3 rounded border"></canvas>
+          </div>
+
+          <table class="w-full border mb-4">
+            <thead class="bg-gray-200"><tr><th class="border px-2 py-1">Email</th><th class="border px-2 py-1">Formation</th><th class="border px-2 py-1">Score</th><th class="border px-2 py-1">Détails</th></tr></thead>
+            <tbody id="teacherTableBody"></tbody>
+          </table>
+
+          <div class="flex space-x-3">
+            <button id="exportCSV" class="bg-green-600 text-white px-4 py-2 rounded">Exporter CSV</button>
+            <button id="exportPDF" class="bg-red-600 text-white px-4 py-2 rounded">Exporter PDF</button>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </div>
+
+  <!-- Detail modal -->
+  <div id="detailModal" class="hidden fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center">
+    <div class="bg-white p-6 rounded-lg max-w-2xl w-full">
+      <div id="detailContent" class="mb-4"></div>
+      <button id="closeDetail" class="bg-gray-600 text-white px-4 py-2 rounded">Fermer</button>
+    </div>
+  </div>
+</body>
+</html>
